@@ -1,9 +1,20 @@
 # AGENT.md — Cutefish for Android
 
 > Documento de contexto/estado del proyecto. **Leer siempre al inicio de cada sesión.**
-> Última actualización: 2026-12-19 (fase 4 implementada y probada, pendiente integración con la rootfs).
+> Última actualización: 2026-12-19 22:10 (fases 1–5 completadas y verificadas; fase 6 en curso).
 
-## Punto de reanudación — 19 de diciembre de 2026
+## Punto de reanudación — 19 de diciembre de 2026 (22:10)
+
+- Repo git inicializado con commit base `11b4b67` (93 archivos, ~800 KB; sin artefactos pesados).
+- Fase 5 COMPLETADA y verificada:
+  - Anfitrión: `scripts/test-audio.py` → ALSA pipewire PCM OK + PipeWire/Pulse S16LE L/R y mic
+    sintético OK ×2 (wrapper `audio-bridge/cutefish-audio` lanza pipewire+wireplumber+pipewire-pulse
+    en sesión privada bajo dbus-run-session).
+  - Dispositivo (Mi 9T, 9c78bf2e): `scripts/test-device.sh` OK (daemon, transporte, EGL Adreno 618,
+    PRESENTED, PixelCopy, foreground service) y `scripts/test-device-audio.py` OK
+    (AAudio output S16LE 48000 Hz ×2, 9600 frames consumidos). Pendiente en hardware real: captura
+    de micrófono en el dispositivo (el script nunca toca el control de mic por seguridad).
+- Siguiente: fase 6, session manager de 16 pasos. Luego fase 7 (rootfs PRoot).
 
 - Fase 4 implementada. [Compilación y pruebas](docs/fase-4.md) y [APK](docs/pruebas.md). El fork permanece intacto. Usar scripts/build-compositor.sh, que aplica patches/cutefish-anland.patch a babb5fa. El directorio build/fork se regenera, no editar como fuente permanente.
 - El compositor real funciona con --backend anland --socket cutefish-0 --no-xwayland. Requiere ANLAND_SOCKET. Para el consumidor Android lineal usar ANLAND_SOFTWARE=1. No usar HeadlessBackend, DRM ni un render node en Android.
@@ -79,8 +90,8 @@ tests, artefactos, releases por tag, caché, builds reproducibles, sin credencia
 | 2 | Esqueleto del proyecto (Gradle/CMake, git, NDK) | ✅ COMPLETADA |
 | 3 | Integración del daemon anland en la app Android | ✅ COMPLETADA |
 | 4 | Backend `anland` para cutefish-compositor (patch al fork) | ✅ Implementado y probado en Linux y QEMU |
-| 5 | Audio bridge (PipeWire ↔ AAudio/Oboe) | ⬜ SIGUIENTE |
-| 6 | Session manager (arranque de 16 pasos) | ⬜ Pendiente |
+| 5 | Audio bridge (PipeWire ↔ AAudio/Oboe) | ✅ COMPLETADA (host + Mi 9T; mic en dispositivo pendiente de prueba manual) |
+| 6 | Session manager (arranque de 16 pasos) | 🔄 EN CURSO |
 | 7 | Rootfs Debian Trixie ARM64 (Full/Lite, tar.zst) | ⬜ Pendiente |
 | 8 | UI Android (bienvenida, instalación, ajustes estilo Cutefish) | ⬜ Pendiente |
 | 9 | Integración Android (input, gestos, teclado, DeX, SAF, portapapeles) | ⬜ Pendiente |
@@ -232,9 +243,13 @@ tests, artefactos, releases por tag, caché, builds reproducibles, sin credencia
 - [x] Verificar compilación nativa y cruzada ARM64 con sysroot Docker, CutefishToolkit, PipeWire y libseat-dev
 
 ### Fase 5 — Audio bridge
-- [ ] Lado Debian: PipeWire/WirePlumber/pipewire-pulse; sockets Unix
-- [ ] Lado Android: AAudio/Oboe (playback/capture), negociación de formato (S16LE),
-      conmutación de dispositivos, foco de audio, recuperación de suspensión, mic opcional
+- [x] Lado Debian: PipeWire/WirePlumber/pipewire-pulse; sockets Unix
+      (`audio-bridge/cutefish-audio`, runtime dir privado, lock con flock, limpieza con trap)
+- [x] Lado Android: AAudio (playback/capture), negociación S16LE (`AUDIO_MSG_FORMAT`),
+      conmutación de dispositivos (route), foco de audio, recuperación de suspensión,
+      mic opcional (`app/src/main/cpp/audio.{h,cpp}`)
+- [x] Verificado en anfitrión (test-audio.py) y en Mi 9T (test-device-audio.py);
+      captura de mic en dispositivo = prueba manual pendiente
 
 ### Fase 6 — Session manager
 - [ ] Máquina de estados de 16 pasos con verificación real de primer fotograma; reintentos;
