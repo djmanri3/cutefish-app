@@ -1,0 +1,27 @@
+#!/bin/bash
+# Run inside the private Debian session, under dbus-run-session.
+set -eu
+: "${XDG_RUNTIME_DIR:?}" "${DBUS_SESSION_BUS_ADDRESS:?}" "${1:?command}"
+umask 077
+export PIPEWIRE_RUNTIME_DIR="$XDG_RUNTIME_DIR/cutefish-audio"
+export PULSE_RUNTIME_PATH="$PIPEWIRE_RUNTIME_DIR/pulse"
+export PULSE_SERVER="unix:$PULSE_RUNTIME_PATH/native" PIPEWIRE_REMOTE=pipewire-0
+mkdir -p "$PULSE_RUNTIME_PATH"
+exec 9>"$PIPEWIRE_RUNTIME_DIR/lock"
+flock -n 9 || exit 1
+pids=()
+cleanup() {
+    if (( ${#pids[@]} )); then
+        kill "${pids[@]}" 2>/dev/null || :
+        wait || :
+    fi
+}
+trap cleanup EXIT
+trap 'exit 143' TERM INT
+pipewire 9>&- & pids+=($!)
+timeout 8 bash -c 'until pw-cli info 0 >/dev/null 2>&1; do sleep .05; done'
+wireplumber -p policy 9>&- & pids+=($!)
+pipewire-pulse 9>&- & pids+=($!)
+timeout 8 bash -c 'until pactl info >/dev/null 2>&1 && pw-cli ls Client | grep -q WirePlumber; do sleep .05; done'
+ANLAND_AUDIO=1 "$@" 9>&- & pids+=($!)
+wait "${pids[-1]}"

@@ -1,0 +1,297 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -940,6 +940,11 @@
+ )
+ set_target_properties(cutefish-wayland-globals PROPERTIES POSITION_INDEPENDENT_CODE ON)
+ 
++set(CUTEFISH_ANLAND_ROOT "" CACHE PATH "Cutefish Android checkout")
++if(CUTEFISH_ANLAND_ROOT)
++    add_subdirectory("${CUTEFISH_ANLAND_ROOT}/cutefish-compositor" anland-adapter)
++endif()
++
+ add_executable(cutefish-compositor
+     src/main.cpp
+     src/core/remote_desktop.cpp
+@@ -950,6 +955,12 @@
+     src/core/compositor_shell.cpp
+     src/core/compositor_shell.h
+ )
++if(CUTEFISH_ANLAND_ROOT)
++    target_sources(cutefish-compositor PRIVATE
++        "${CUTEFISH_ANLAND_ROOT}/cutefish-compositor/src/backend/anland/anland_output.cpp")
++    target_link_libraries(cutefish-compositor PRIVATE cutefish_anland)
++    target_compile_definitions(cutefish-compositor PRIVATE CUTEFISH_ENABLE_ANLAND)
++endif()
+ target_link_libraries(cutefish-compositor PRIVATE cutefish-display-runtime
+     cutefish-auth cutefish-switcher cutefish-shell cutefish-wayland-globals cutefish-headless)
+ target_compile_definitions(cutefish-compositor PRIVATE
+--- a/src/core/compositor_options.h
++++ b/src/core/compositor_options.h
+@@ -19,6 +19,9 @@
+ 
+     std::string socketName;
+     std::string drmDevice;
++    enum class Backend { Drm, Headless, Anland };
++    Backend backend = Backend::Drm;
++    bool anland() const { return backend == Backend::Anland; }
+     bool noDrm = false;
+     bool remote = false;
+     int headlessOutputs = 1;
+--- a/src/core/compositor_options.cpp
++++ b/src/core/compositor_options.cpp
+@@ -22,6 +22,7 @@
+     parser.addVersionOption();
+     parser.addOption({"socket", "Wayland socket name to listen on.", "name"});
+     parser.addOption({"drm-device", "DRM device to drive, e.g. /dev/dri/card0.", "path"});
++    parser.addOption({"backend", "Display backend: auto, drm, headless or anland.", "name", "auto"});
+     parser.addOption({"no-drm", "Run the Wayland server only, without acquiring a display."});
+     parser.addOption({"headless-outputs", "Number of deterministic virtual outputs in --no-drm mode.",
+                       "count", "1"});
+@@ -52,9 +53,9 @@
+     parser.addOption({"display-config-service",
+                       "Session D-Bus name for native display configuration.", "name",
+                       "org.cutefish.DisplayConfig"});
++    parser.addOption({"no-xwayland", "Disable the X11 frontend; overrides --xwayland."});
+ #ifdef CUTEFISH_ENABLE_XWAYLAND
+     parser.addOption({"xwayland", "Enable the X11 frontend (enabled by default)."});
+-    parser.addOption({"no-xwayland", "Disable the X11 frontend; overrides --xwayland."});
+     parser.addOption({"xwayland-shm", "Use Xwayland software buffers for diagnostics."});
+ #endif
+     parser.addOption({"xwayland-ready-file", "Publish DISPLAY/XAUTHORITY as JSON when available.",
+@@ -97,9 +98,26 @@
+     }
+ 
+     options.remote = std::getenv("CUTEFISH_WEBTOP") && std::string(std::getenv("CUTEFISH_WEBTOP")) == "1";
+-    options.noDrm = options.remote || parser.isSet("no-drm");
++    const auto backend = parser.value("backend");
++    const bool legacyHeadless = options.remote || parser.isSet("no-drm");
++    if (backend == "auto")
++        options.backend = legacyHeadless ? Backend::Headless : Backend::Drm;
++    else if (backend == "headless")
++        options.backend = Backend::Headless;
++    else if (backend == "drm" && !legacyHeadless)
++        options.backend = Backend::Drm;
++#ifdef CUTEFISH_ENABLE_ANLAND
++    else if (backend == "anland" && !options.remote && !parser.isSet("drm-device")
++             && !parser.isSet("headless-outputs") && !parser.isSet("login"))
++        options.backend = Backend::Anland;
++#endif
++    else {
++        CF_CRITICAL(base::LogCategory::defaultCategory()) << "Unavailable or conflicting --backend" << backend;
++        return std::nullopt;
++    }
++    options.noDrm = options.backend != Backend::Drm;
+     if (options.remote) options.xwaylandSoftware = true;
+-    if (options.noDrm) {
++    if (options.backend == Backend::Headless) {
+         const auto count = base::strings::toNumber<int>(parser.value("headless-outputs"));
+         if (!count || *count < 1 || *count > 16) {
+             CF_CRITICAL(base::LogCategory::defaultCategory())
+@@ -122,7 +140,7 @@
+     options.inputMethodId = parser.value("input-method");
+     options.displayConfigService = parser.value("display-config-service");
+ #ifdef CUTEFISH_ENABLE_XWAYLAND
+-    options.xwayland = !parser.isSet("no-xwayland");
++    options.xwayland = !options.anland() && !parser.isSet("no-xwayland");
+     options.xwaylandSoftware = options.remote || parser.isSet("xwayland-shm");
+ #else
+     options.xwayland = false;
+--- a/src/core/compositor_shell.h
++++ b/src/core/compositor_shell.h
+@@ -53,6 +53,7 @@
+ 
+ namespace backend {
+ class DrmBackend;
++class AnlandOutput;
+ class HeadlessBackend;
+ class LibinputBackend;
+ class LibseatSession;
+@@ -149,6 +150,10 @@
+     void onThemeChanged() override;
+ 
+     bool initWayland();
++#ifdef CUTEFISH_ENABLE_ANLAND
++    bool initAnland();
++    std::unique_ptr<backend::AnlandOutput> m_anland;
++#endif
+     bool initHeadless();
+     void initKeyboard();
+     void initComputerControl();
+@@ -330,7 +335,9 @@
+     base::Subscription m_scanoutTranchesUpdate;
+     wl_global *m_syncobjGlobal = nullptr;
+     std::unique_ptr<wayland::ProtocolGlobals> m_globals;
++#ifdef CUTEFISH_ENABLE_XWAYLAND
+     std::unique_ptr<xwayland::XwaylandServer> m_xwayland;
++#endif
+     std::unique_ptr<wayland::ShellControlChannel> m_shellControl;
+     std::unique_ptr<backend::HeadlessBackend> m_headless;
+     std::unique_ptr<RemoteDesktop> m_remote;
+--- a/src/core/compositor_shell.cpp
++++ b/src/core/compositor_shell.cpp
+@@ -25,6 +25,11 @@
+ #include "backend/drm/drm_backend.h"
+ #include "backend/drm/drm_output.h"
+ #include "backend/headless/headless_backend.h"
++#ifdef CUTEFISH_ENABLE_ANLAND
++#include "anland_output.h"
++#include "clipboard/selection.h"
++#include "clipboard/stored_source.h"
++#endif
+ #include "backend/input/libinput_backend.h"
+ #include "backend/session/libseat_session.h"
+ #include "base/dbus.h"
+@@ -374,7 +379,7 @@
+         return m_seat.setKeyboardLayout(name);
+     });
+ 
+-    if ((!m_options.noDrm || m_options.remote) && !m_options.login)
++    if ((!m_options.noDrm || m_options.remote || m_options.anland()) && !m_options.login)
+         m_keyboardSettings.registerService();
+ }
+ 
+@@ -637,7 +642,7 @@
+             CF_WARNING(cfWayland) << "The window debug service is unavailable";
+     }
+ 
+-    if (m_options.noDrm) {
++    if (m_options.backend == CompositorOptions::Backend::Headless) {
+         m_windowManager.setOutputBounds(base::Rect(backend::HeadlessBackend::outputSize()));
+         m_scene.setSize(backend::HeadlessBackend::outputSize());
+         m_sessionController.setOutputs(
+@@ -668,6 +673,11 @@
+     }));
+     m_scene.root()->setChangeCallback([this] { scheduleSceneSync(); });
+ 
++#ifdef CUTEFISH_ENABLE_ANLAND
++    if (m_options.anland()) {
++        if (!initAnland()) return false;
++    } else
++#endif
+     if (m_options.noDrm) {
+         if (!initHeadless())
+             return false;
+@@ -791,7 +801,7 @@
+                 usage->applicationsChanged.connect([controlCenter] { controlCenter->deviceUsersChanged(); }));
+     }
+     bar->addPanels(notifications);
+-    if (!m_options.noDrm || m_options.remote) {
++    if (!m_options.noDrm || m_options.remote || m_options.anland()) {
+         osd->registerService();
+         dockService->registerService();
+         clipboard->history().registerService();
+@@ -1108,6 +1118,44 @@
+         m_globals->sceneChanged();
+ }
+ 
++#ifdef CUTEFISH_ENABLE_ANLAND
++bool CompositorShell::initAnland()
++{
++    const char *path = std::getenv("ANLAND_SOCKET");
++    if (!path || !*path) {
++        CF_CRITICAL(cfWayland) << "ANLAND_SOCKET is required for --backend anland";
++        return false;
++    }
++    m_anland = std::make_unique<backend::AnlandOutput>(
++            path, m_compositor, m_scene, m_inputManager, m_outputModel);
++    m_anland->resized = [this] {
++        applyScale();
++        const auto size = m_outputModel.logicalSize();
++        m_inputManager.setBounds(size);
++        m_sessionController.setOutputs({{m_outputModel.name, base::Rect(size)}});
++    };
++    m_anland->presented = [this] { m_sessionController.notifyFramePresented(); };
++    m_anland->text = [this](const std::string &text, bool selection) {
++        if (!selection) {
++            if (m_globals && m_globals->inputMethod()) m_globals->inputMethod()->commitText(text);
++            return;
++        }
++        auto source = std::make_shared<clipboard::StoredSource>();
++        for (auto type : {"text/plain;charset=utf-8", "text/plain", "UTF8_STRING"}) {
++            source->offer(type);
++            source->payloads[type] = text;
++        }
++        m_seat.selection()->setSource(source);
++    };
++    if (!m_anland->start()) return false;
++    m_outputGlobal = wayland::createOutputGlobal(m_server->display(), &m_outputModel);
++    if (!m_outputGlobal) return false;
++    m_outputGlobals.push_back(m_outputGlobal);
++    applyScale();
++    return true;
++}
++#endif
++
+ bool CompositorShell::initHeadless()
+ {
+     m_headless =
+@@ -1233,7 +1281,7 @@
+ 
+ bool CompositorShell::initDisplay()
+ {
+-    if (m_options.remote) return true;
++    if (m_options.remote || m_options.anland()) return true;
+     if (!m_displayManager.hardware() || !m_displayManager.applied())
+         return true;
+ 
+@@ -1360,6 +1408,9 @@
+ 
+ CompositorShell::~CompositorShell()
+ {
++#ifdef CUTEFISH_ENABLE_ANLAND
++    if (m_anland) m_anland->stop();
++#endif
+     if (m_headless) m_headless.reset();
+     if (m_remote) m_remote->stop();
+     m_decorationTheme.removeObserver(this);
+@@ -1405,7 +1456,9 @@
+     m_scanoutTranchesUpdate.reset();
+     m_scanoutPolicy.reset();
+     m_dmabufGlobal.reset();
++#ifdef CUTEFISH_ENABLE_XWAYLAND
+     m_xwayland.reset();
++#endif
+     if (m_globals && m_globals->inputMethodLauncher())
+         m_globals->inputMethodLauncher()->setCommand({});
+     if (m_server)
+@@ -1432,6 +1485,9 @@
+     // Outside the scene, so released by hand: a texture outliving the backend
+     // keeps its EGL display up while the GBM device under it is destroyed.
+     m_decorationTheme.clearTextures();
++#ifdef CUTEFISH_ENABLE_ANLAND
++    m_anland.reset();
++#endif
+     m_remote.reset();
+     m_backend.reset();
+     m_session.reset();
+--- a/src/render/egl_renderer.h
++++ b/src/render/egl_renderer.h
+@@ -112,6 +112,10 @@
+     std::shared_ptr<PendingImage> captureImageLater(const OutputRenderContext &context,
+                                                     const base::Size &size,
+                                                     const std::function<void()> &paint) override;
++    // The display owns these buffers. Import does not require a local GBM allocator.
++    bool renderToExternalDmaBuf(const OutputRenderContext &context, const base::Size &size,
++                                const DmaBufAttributes &attributes,
++                                const std::function<void()> &paint);
+     bool captureToDmaBuf(const OutputRenderContext &context, const base::Size &size,
+                          const DmaBufAttributes &attributes,
+                          const std::function<void()> &paint) override;
+--- a/src/render/egl_renderer.cpp
++++ b/src/render/egl_renderer.cpp
+@@ -318,6 +318,15 @@
+         || std::find(format->second.begin(), format->second.end(), attributes.modifier)
+                 == format->second.end())
+         return false;
++    return renderToExternalDmaBuf(context, size, attributes, paint);
++}
++
++bool EglRenderer::renderToExternalDmaBuf(const OutputRenderContext &context, const base::Size &size,
++                                          const DmaBufAttributes &attributes,
++                                          const std::function<void()> &paint)
++{
++    if (!m_current || attributes.size != size)
++        return false;
+     EGLImageKHR image = m_importer.createImage(attributes);
+     if (image == EGL_NO_IMAGE_KHR)
+         return false;

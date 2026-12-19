@@ -1,0 +1,28 @@
+name: Android and Anland
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  transport:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y libpipewire-0.3-dev ninja-build
+      - run: cmake -S cutefish-compositor -B build/backend -G Ninja -DBUILD_TESTING=ON
+      - run: cmake --build build/backend
+      - run: ctest --test-dir build/backend --output-on-failure
+  apk:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - run: sdkmanager "platforms;android-36" "build-tools;35.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
+      - run: ./gradlew assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cutefish-arm64-debug
+          path: app/build/outputs/apk/debug/app-debug.apk

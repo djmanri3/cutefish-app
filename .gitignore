@@ -1,0 +1,13 @@
+.refs/
+anland-termux/
+.gradle/
+.kotlin/
+.idea/
+.cxx/
+build/
+local.properties
+*.log
+*.jks
+*.keystore
+.tools/
+__pycache__/
