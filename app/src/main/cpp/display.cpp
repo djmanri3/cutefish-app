@@ -142,3 +142,79 @@ Java_org_cutefish_android_AnlandView_pointer(JNIEnv *, jobject, jlong handle, jf
         push_input_event(ctx, &event);
     }
 }
+
+// Touchpad-style relative motion: the compositor forwards dx/dy verbatim.
+extern "C" JNIEXPORT void JNICALL
+Java_org_cutefish_android_AnlandView_pointerRelative(JNIEnv *, jobject, jlong handle,
+                                                     jfloat dx, jfloat dy) {
+    auto *ctx = reinterpret_cast<Display *>(handle)->consumer;
+    InputEvent event{};
+    event.type = INPUT_TYPE_POINTER_RELATIVE;
+    event.pointer_motion = {0, 0, dx, dy};
+    push_input_event(ctx, &event);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_cutefish_android_AnlandView_scroll(JNIEnv *, jobject, jlong handle,
+                                           jfloat dx, jfloat dy, jboolean wheel) {
+    auto *ctx = reinterpret_cast<Display *>(handle)->consumer;
+    InputEvent event{};
+    event.type = INPUT_TYPE_POINTER_AXIS;
+    event.pointer_axis = {0, dy, wheel ? 1 : 0};
+    if (dy != 0) push_input_event(ctx, &event);
+    event.pointer_axis = {1, dx, wheel ? 1 : 0};
+    if (dx != 0) push_input_event(ctx, &event);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_cutefish_android_AnlandView_button(JNIEnv *, jobject, jlong handle,
+                                            jint button, jboolean pressed) {
+    auto *ctx = reinterpret_cast<Display *>(handle)->consumer;
+    InputEvent event{};
+    event.type = INPUT_TYPE_POINTER_BUTTON;
+    event.pointer_button = {static_cast<uint32_t>(button), pressed};
+    push_input_event(ctx, &event);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_cutefish_android_AnlandView_key(JNIEnv *, jobject, jlong handle, jint code, jint count) {
+    auto *ctx = reinterpret_cast<Display *>(handle)->consumer;
+    InputEvent event{};
+    event.type = INPUT_TYPE_KEY;
+    event.key.keycode = code;
+    for (jint i = 0; i < count; ++i) {
+        event.key.action = INPUT_ACTION_DOWN;
+        push_input_event(ctx, &event);
+        event.key.action = INPUT_ACTION_UP;
+        push_input_event(ctx, &event);
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_cutefish_android_AnlandView_keyState(JNIEnv *, jobject, jlong handle,
+                                              jint code, jboolean pressed) {
+    auto *ctx = reinterpret_cast<Display *>(handle)->consumer;
+    InputEvent event{};
+    event.type = INPUT_TYPE_KEY;
+    event.key.keycode = code;
+    event.key.action = pressed ? INPUT_ACTION_DOWN : INPUT_ACTION_UP;
+    push_input_event(ctx, &event);
+}
+
+// UTF-8 text for the focused window: INPUT_TYPE_TEXT_INPUT carries the raw
+// bytes as a payload (the compositor commits them via inputMethod()). The
+// daemon/compositor cap payloads at 1 MiB; reject anything larger.
+extern "C" JNIEXPORT void JNICALL
+Java_org_cutefish_android_AnlandView_text(JNIEnv *env, jobject, jlong handle,
+                                          jbyteArray value) {
+    auto *ctx = reinterpret_cast<Display *>(handle)->consumer;
+    const jsize length = env->GetArrayLength(value);
+    if (length <= 0 || size_t(length) > 1024 * 1024) return;
+    void *bytes = env->GetPrimitiveArrayCritical(value, nullptr);
+    if (!bytes) return;
+    InputEvent event{};
+    event.type = INPUT_TYPE_TEXT_INPUT;
+    event.text_input.size = static_cast<uint32_t>(length);
+    push_input_event_with_length(ctx, &event, bytes, size_t(length));
+    env->ReleasePrimitiveArrayCritical(value, bytes, JNI_ABORT);
+}

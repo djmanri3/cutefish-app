@@ -1,8 +1,20 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>
     <uses-permission android:name="android.permission.RECORD_AUDIO"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
-    <application android:label="Cutefish" android:allowBackup="false"
+    <!-- El compositor y los procesos Debian corren como el mismo UID y necesitan
+         rutas crudas de almacenamiento; SAF (por URI) no les sirve. -->
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"/>
+    <!-- enableOnBackInvokedCallback: en Android 13/14 hace que el retroceso
+         llegue por OnBackInvokedDispatcher (MainActivity lo registra); en
+         Android 15+ es inerte porque el back ya viene por el dispatcher. -->
+    <application android:label="Cutefish" android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher" android:allowBackup="false"
+        android:enableOnBackInvokedCallback="true"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
         <activity android:name=".DiagnosticsActivity" android:exported="false"/>
         <activity android:name=".MainActivity" android:exported="true">

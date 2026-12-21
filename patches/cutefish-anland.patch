@@ -180,7 +180,7 @@
          osd->registerService();
          dockService->registerService();
          clipboard->history().registerService();
-@@ -1108,6 +1118,44 @@
+@@ -1108,6 +1118,49 @@
          m_globals->sceneChanged();
  }
  
@@ -192,6 +192,11 @@
 +        CF_CRITICAL(cfWayland) << "ANLAND_SOCKET is required for --backend anland";
 +        return false;
 +    }
++    // The VirGL text path can lose Skia glyphs. Rasterize the shell panels
++    // before uploading their textures, and keep the scene renderer on VirGL.
++    const char *driver = std::getenv("GALLIUM_DRIVER");
++    if (driver && std::string_view(driver) == "virpipe")
++        toolkit::setGpuRenderingAllowed(false);
 +    m_anland = std::make_unique<backend::AnlandOutput>(
 +            path, m_compositor, m_scene, m_inputManager, m_outputModel);
 +    m_anland->resized = [this] {
@@ -295,3 +300,88 @@
      EGLImageKHR image = m_importer.createImage(attributes);
      if (image == EGL_NO_IMAGE_KHR)
          return false;
+--- a/src/shell/shell_data.cpp
++++ b/src/shell/shell_data.cpp
+@@ -5,12 +5,16 @@
+ #include "shell/shell_data.h"
+
+ #include <cmath>
++#include <cstdlib>
+
+ namespace cutefish::shell {
+
+ static std::string &dataDirectory()
+ {
+-    static std::string directory = CUTEFISH_SHELL_DATA_DIR;
++    static std::string directory = [] {
++        const char *path = std::getenv("ANLAND_SHELL_DIR");
++        return path && *path ? path : CUTEFISH_SHELL_DATA_DIR;
++    }();
+     return directory;
+ }
+
+--- a/src/shell/wallpaper/wallpaper.cpp
++++ b/src/shell/wallpaper/wallpaper.cpp
+@@ -6,6 +6,7 @@
+
+ #include <algorithm>
+ #include <cmath>
++#include <cstdlib>
+ #include <optional>
+
+ #include "base/settings.h"
+@@ -124,6 +125,8 @@
+     if (m_shell->bus()) {
+         m_ownAppearance = std::make_unique<appearance::Appearance>();
+         followAppearance(m_ownAppearance.get());
++    } else if (std::getenv("ANLAND_WALLPAPER")) {
++        readServicesSettings();
+     }
+ }
+
+@@ -181,7 +184,9 @@
+                 const base::Settings settings(path);
+                 Background background;
+                 background.type = int(settings.intValue("Appearance/BackgroundType", 0));
+-                background.path = localFile(settings.stringValue("Appearance/Wallpaper", kDefaultWallpaper));
++                const char *fallback = std::getenv("ANLAND_WALLPAPER");
++                background.path = localFile(settings.stringValue(
++                        "Appearance/Wallpaper", fallback && *fallback ? fallback : kDefaultWallpaper));
+                 background.color =
+                         parseColor(settings.stringValue("Appearance/BackgroundColor", kDefaultBackgroundColor))
+                                 .value_or(ui::Color {0, 0, 0, 255});
+--- a/src/shell/controlcenter/session_services.cpp
++++ b/src/shell/controlcenter/session_services.cpp
+@@ -11,8 +11,10 @@
+ 
+ #include "base/dbus.h"
+ #include "base/logging.h"
++#include "base/settings.h"
+ #include "base/thread_pool.h"
+ #include "base/timer.h"
++#include "core/preferences.h"
+ #include "cutefish/audio/audio_model.h"
+ #include "cutefish/audio/backend.h"
+ #include "cutefish/bluez/devices_model.h"
+@@ -285,7 +287,20 @@
+             device->disconnectFromDevice();
+     }
+ 
+-    void setDarkMode(bool dark) override { m_appearance.send("setDarkMode", dark); }
++    void setDarkMode(bool dark) override
++    {
++        // The appearance daemon is not part of this build, so the D-Bus call
++        // alone goes nowhere. Write services.conf directly: ThemePreferences
++        // watches the file and reloads the theme on change, and the value
++        // persists across sessions.
++        base::Settings settings(preferencesFile("services"));
++        settings.setValue("Appearance/DarkMode", dark);
++        settings.sync();
++        // Keep the notification for builds that do run the daemon.
++        m_appearance.send("setDarkMode", dark);
++        // Refresh the control center so the card reflects the new state.
++        scheduleChanged();
++    }
+ 
+     bool doNotDisturb() const override { return m_notifications && m_notifications->doNotDisturb(); }
+ 

@@ -28,7 +28,7 @@ bool tone(int fd, bool capture) {
             int t = n*480+i;
             double fade = std::clamp(std::min(t, 9600-t)/480., 0., 1.);
             packet.pcm[i*2] = packet.pcm[i*2+1] =
-                int16_t(600*fade*std::sin(2*M_PI*440*t/format.f.rate));
+                int16_t(12000*fade*std::sin(2*M_PI*440*t/format.f.rate));
         }
         if (send(fd, &packet, sizeof(packet), MSG_NOSIGNAL | MSG_DONTWAIT) != sizeof(packet))
             return false;

@@ -1,0 +1,382 @@
+--- a/src/shell/menubar/menu_bar.cpp
++++ b/src/shell/menubar/menu_bar.cpp
+@@ -22,7 +22,7 @@
+ 
+ static const char *const kControlKeys[] = {"MenuBar/ShowWiFi", "MenuBar/ShowBattery", "MenuBar/ShowSound",
+                                            "MenuBar/ShowBluetooth"};
+-static constexpr bool kControlDefaults[] = {true, true, true, false};
++static constexpr bool kControlDefaults[] = {true, true, true, true};
+ 
+ MenuBar::MenuBar(dbus::Connection *sessionBus, dbus::Connection *systemBus, TaskManager *tasks,
+                  std::string settingsPath)
+--- a/src/shell/menubar/menu_bar_window.h
++++ b/src/shell/menubar/menu_bar_window.h
+@@ -12,6 +12,7 @@
+ 
+ #include "base/geometry.h"
+ #include "base/signal.h"
++#include "shell/common/android_device_status.h"
+ #include "shell/shell.h"
+ #include "shell/menubar/bar_item.h"
+ #include "shell/menubar/menu_bar.h"
+@@ -91,6 +92,7 @@
+     void updateLook();
+     void updateIndicators();
+     void updateBattery();
++    void refreshAndroidStatus();
+     void layoutRow();
+     void armClock();
+     void toggleControlMenu(StatusIcon *icon, MenuBar::Control control);
+@@ -132,6 +134,9 @@
+     // shows next, after a suspend, and whenever the system time is set.
+     int m_clockFd = -1;
+     int m_clockWatch = 0;
++    int m_androidStatusFd = -1;
++    int m_androidStatusWatch = 0;
++    AndroidDeviceStatus m_androidStatus;
+     bool m_lightContents = false;
+     ui::Color m_fill {0, 0, 0, 0};
+     // In window coordinates; empty for none.
+--- a/src/shell/menubar/menu_bar_window.cpp
++++ b/src/shell/menubar/menu_bar_window.cpp
+@@ -195,6 +195,21 @@
+             updateClock();
+         });
+     }
++    m_androidStatus = AndroidDeviceStatus::read();
++    if (std::getenv("CUTEFISH_ANDROID_STATUS")) {
++        m_androidStatusFd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
++        if (m_androidStatusFd >= 0) {
++            itimerspec interval {};
++            interval.it_value.tv_sec = 2;
++            interval.it_interval.tv_sec = 2;
++            timerfd_settime(m_androidStatusFd, 0, &interval, nullptr);
++            m_androidStatusWatch = core::mainLoop()->watch(m_androidStatusFd, EPOLLIN, [this](uint32_t) {
++                uint64_t expirations = 0;
++                [[maybe_unused]] const ssize_t size = read(m_androidStatusFd, &expirations, sizeof(expirations));
++                refreshAndroidStatus();
++            });
++        }
++    }
+     m_subscriptions.push_back(m_menuBar->timeFormatChanged.connect([this] { updateClock(); }));
+ 
+     Battery &battery = m_menuBar->battery();
+@@ -244,6 +259,10 @@
+         core::mainLoop()->unwatch(m_clockWatch);
+     if (m_clockFd >= 0)
+         close(m_clockFd);
++    if (m_androidStatusWatch)
++        core::mainLoop()->unwatch(m_androidStatusWatch);
++    if (m_androidStatusFd >= 0)
++        close(m_androidStatusFd);
+ }
+ 
+ void MenuBarWindow::updateGeometry()
+@@ -365,6 +384,19 @@
+ 
+ void MenuBarWindow::updateBattery()
+ {
++    if (m_androidStatus.valid) {
++        const int percent = m_androidStatus.batteryPercent;
++        m_battery->setVisible(percent >= 0 && m_menuBar->isControlShown(MenuBar::Control::Battery));
++        if (percent >= 0) {
++            std::string icon = Battery::iconSource(percent, !m_androidStatus.batteryCharging, false);
++            if (icon.ends_with(".svg"))
++                icon.resize(icon.size() - 4);
++            m_battery->setIconName(icon);
++            m_battery->setLabel(std::to_string(percent) + "%");
++        }
++        layoutRow();
++        return;
++    }
+     const Battery &battery = m_menuBar->battery();
+     const bool powerSaver = m_menuBar->powerProfiles().activeProfile() == "power-saver";
+     m_battery->showBattery(battery, battery.showPercentage(), powerSaver);
+@@ -393,14 +425,35 @@
+                                        : "audio-volume-high-symbolic";
+     m_volume->setIconName(audio.hasSink && !audio.muted ? volumeIcon : "audio-volume-muted-symbolic");
+ 
+-    m_network->showNetwork(m_indicators ? m_indicators->network() : MenuBarIndicators::Network());
++    MenuBarIndicators::Network network = m_indicators ? m_indicators->network() : MenuBarIndicators::Network();
++    MenuBarIndicators::Bluetooth bluetooth = m_indicators ? m_indicators->bluetooth() : MenuBarIndicators::Bluetooth();
++    if (m_androidStatus.valid) {
++        network.wirelessHwEnabled = m_androidStatus.wifiAvailable;
++        network.wirelessEnabled = m_androidStatus.wifiEnabled;
++        network.wirelessName = m_androidStatus.wifiConnected ? "Wi-Fi del teléfono" : std::string();
++        network.wirelessIcon = m_androidStatus.wifiIcon();
++        network.wired = false;
++        bluetooth.available = m_androidStatus.bluetoothAvailable;
++        bluetooth.enabled = m_androidStatus.bluetoothEnabled;
++    }
++    m_network->showNetwork(network);
+     if (!m_menuBar->isControlShown(MenuBar::Control::WiFi))
+         m_network->setVisible(false);
+-    m_bluetooth->showBluetooth(m_indicators ? m_indicators->bluetooth() : MenuBarIndicators::Bluetooth());
++    m_bluetooth->showBluetooth(bluetooth);
+     if (!m_menuBar->isControlShown(MenuBar::Control::Bluetooth))
+         m_bluetooth->setVisible(false);
+ 
+     layoutRow();
++}
++
++void MenuBarWindow::refreshAndroidStatus()
++{
++    const AndroidDeviceStatus next = AndroidDeviceStatus::read();
++    if (next == m_androidStatus)
++        return;
++    m_androidStatus = next;
++    updateBattery();
++    updateIndicators();
+ }
+ 
+ void MenuBarWindow::setDeviceUsage(std::unique_ptr<DeviceUsage> usage)
+--- a/src/shell/controlcenter/control_center_services.h
++++ b/src/shell/controlcenter/control_center_services.h
+@@ -95,6 +95,10 @@
+ public:
+     virtual ~ControlCenterServices() = default;
+ 
++    // Android owns the radios; Cutefish displays their state without offering
++    // Linux switches that cannot control the phone.
++    virtual bool externalDeviceStatus() const { return false; }
++
+     virtual bool wirelessHardwareEnabled() const = 0;
+     virtual bool wirelessEnabled() const = 0;
+     virtual bool hotspotActive() const = 0;
+--- a/src/shell/controlcenter/session_services.cpp
++++ b/src/shell/controlcenter/session_services.cpp
+@@ -26,6 +26,7 @@
+ #include "cutefish/powerprofiles/power_profiles.h"
+ #include "cutefish/upower/battery_status.h"
+ #include "shell/common/pending_calls.h"
++#include "shell/common/android_device_status.h"
+ #include "shell/notification/notification_settings.h"
+ #include "shell/shell.h"
+ #include "shell/menubar/menu_bar.h"
+@@ -72,6 +73,18 @@
+         m_changedTimer.setSingleShot(true);
+         m_changedTimer.setInterval(std::chrono::milliseconds(0));
+         m_changedTimer.onTimeout = [this] { changed(); };
++        m_androidStatus = AndroidDeviceStatus::read();
++        if (std::getenv("CUTEFISH_ANDROID_STATUS")) {
++            m_androidStatusTimer.setInterval(std::chrono::seconds(2));
++            m_androidStatusTimer.onTimeout = [this] {
++                const AndroidDeviceStatus next = AndroidDeviceStatus::read();
++                if (next != m_androidStatus) {
++                    m_androidStatus = next;
++                    scheduleChanged();
++                }
++            };
++            m_androidStatusTimer.start();
++        }
+ 
+         if (m_client) {
+             m_subscriptions.push_back(m_client->changed.connect([this] {
+@@ -142,11 +155,17 @@
+         m_matches.clear();
+     }
+ 
+-    bool wirelessHardwareEnabled() const override { return m_wireless->network().wirelessHwEnabled; }
++    bool externalDeviceStatus() const override { return m_androidStatus.valid; }
++
++    bool wirelessHardwareEnabled() const override
++    {
++        return m_androidStatus.valid ? m_androidStatus.wifiAvailable : m_wireless->network().wirelessHwEnabled;
++    }
+ 
+     bool wirelessEnabled() const override
+     {
+-        return m_requestedWireless.value_or(m_wireless->network().wirelessEnabled);
++        return m_androidStatus.valid ? m_androidStatus.wifiEnabled
++                                     : m_requestedWireless.value_or(m_wireless->network().wirelessEnabled);
+     }
+ 
+     bool hotspotActive() const override { return m_wireless->network().hotspotActive; }
+@@ -157,12 +176,29 @@
+         return configuration ? configuration->name() : std::string();
+     }
+ 
+-    std::string wirelessName() const override { return m_wireless->network().wirelessName; }
+-    std::string wirelessIcon() const override { return m_wireless->network().wirelessIcon; }
+-    bool wired() const override { return m_wireless->network().wired; }
++    std::string wirelessName() const override
++    {
++        return m_androidStatus.valid ? (m_androidStatus.wifiConnected ? "Wi-Fi del teléfono" : "")
++                                     : m_wireless->network().wirelessName;
++    }
++    std::string wirelessIcon() const override
++    {
++        return m_androidStatus.valid ? m_androidStatus.wifiIcon() : m_wireless->network().wirelessIcon;
++    }
++    bool wired() const override { return !m_androidStatus.valid && m_wireless->network().wired; }
+ 
+     std::vector<WirelessNetwork> wirelessNetworks() const override
+     {
++        if (m_androidStatus.valid) {
++            if (!m_androidStatus.wifiConnected)
++                return {};
++            WirelessNetwork phone;
++            phone.key = "android-wifi";
++            phone.name = "Wi-Fi del teléfono";
++            phone.icon = m_androidStatus.wifiIcon();
++            phone.state = WirelessNetwork::State::Activated;
++            return {phone};
++        }
+         std::vector<WirelessNetwork> networks;
+         for (const nm::NetworkItem &item : nm::listItems(m_networks->items(), nm::ConnectionType::Wireless)) {
+             WirelessNetwork network;
+@@ -251,8 +287,15 @@
+         return network.security == WirelessNetwork::Security::Password;
+     }
+ 
+-    bool bluetoothAvailable() const override { return m_bluetooth && !m_bluetooth->adapters().empty(); }
+-    bool bluetoothEnabled() const override { return m_bluetooth && m_bluetooth->enabled(); }
++    bool bluetoothAvailable() const override
++    {
++        return m_androidStatus.valid ? m_androidStatus.bluetoothAvailable
++                                     : m_bluetooth && !m_bluetooth->adapters().empty();
++    }
++    bool bluetoothEnabled() const override
++    {
++        return m_androidStatus.valid ? m_androidStatus.bluetoothEnabled : m_bluetooth && m_bluetooth->enabled();
++    }
+ 
+     void setBluetoothEnabled(bool enabled) override
+     {
+@@ -411,9 +454,19 @@
+         }
+     }
+ 
+-    int chargePercent() const override { return m_menuBar.battery().chargePercent(); }
+-    bool onBattery() const override { return m_menuBar.battery().onBattery(); }
+-    std::string batteryStatus() const override { return m_menuBar.battery().statusString(); }
++    int chargePercent() const override
++    {
++        return m_androidStatus.valid ? m_androidStatus.batteryPercent : m_menuBar.battery().chargePercent();
++    }
++    bool onBattery() const override
++    {
++        return m_androidStatus.valid ? !m_androidStatus.batteryCharging : m_menuBar.battery().onBattery();
++    }
++    std::string batteryStatus() const override
++    {
++        return m_androidStatus.valid ? (m_androidStatus.batteryCharging ? "Cargando" : "")
++                                     : m_menuBar.battery().statusString();
++    }
+ 
+     std::vector<std::string> powerProfiles() const override { return m_menuBar.powerProfiles().profiles(); }
+     std::string powerProfile() const override { return m_menuBar.powerProfiles().activeProfile(); }
+@@ -507,6 +560,8 @@
+     std::optional<bool> m_requestedWireless;
+     int m_wirelessRequests = 0;
+     base::Timer m_changedTimer;
++    base::Timer m_androidStatusTimer;
++    AndroidDeviceStatus m_androidStatus;
+     std::vector<base::Subscription> m_subscriptions;
+     std::vector<dbus::Match> m_matches;
+ };
+--- a/src/shell/controlcenter/status_panel.cpp
++++ b/src/shell/controlcenter/status_panel.cpp
+@@ -650,7 +650,7 @@
+ void NetworkPanel::refresh()
+ {
+     ControlCenterServices &services = this->services();
+-    m_switch->setEnabled(services.wirelessHardwareEnabled());
++    m_switch->setEnabled(services.wirelessHardwareEnabled() && !services.externalDeviceStatus());
+     m_switch->setChecked(services.wirelessEnabled());
+     setShownForScans(isShown());
+ 
+@@ -685,7 +685,8 @@
+             row->setBusy(network.state == WirelessNetwork::State::Activating);
+             row->setLocked(network.security != WirelessNetwork::Security::None
+                            && network.security != WirelessNetwork::Security::Unknown);
+-            row->setRowEnabled(connected || network.state == WirelessNetwork::State::Deactivated);
++            row->setRowEnabled(!services.externalDeviceStatus()
++                               && (connected || network.state == WirelessNetwork::State::Deactivated));
+         }
+         m_networks = std::move(networks);
+         m_list->requestLayout();
+@@ -911,6 +912,7 @@
+ void BluetoothPanel::refresh()
+ {
+     ControlCenterServices &services = this->services();
++    m_switch->setEnabled(!services.externalDeviceStatus());
+     if (m_requested && *m_requested == services.bluetoothEnabled()) {
+         m_requested.reset();
+         m_requestTimer.stop();
+--- /dev/null
++++ b/src/shell/common/android_device_status.h
+@@ -0,0 +1,73 @@
++#ifndef CUTEFISH_SHELL_COMMON_ANDROID_DEVICE_STATUS_H_
++#define CUTEFISH_SHELL_COMMON_ANDROID_DEVICE_STATUS_H_
++
++#include <algorithm>
++#include <charconv>
++#include <cstdlib>
++#include <fstream>
++#include <string>
++#include <string_view>
++
++namespace cutefish::shell {
++
++// The Android app atomically replaces this private file. No Linux radio daemon
++// runs in PRoot, so the shell uses this snapshot when the bridge is present.
++struct AndroidDeviceStatus
++{
++    bool valid = false;
++    bool wifiAvailable = false;
++    bool wifiEnabled = false;
++    bool wifiConnected = false;
++    int wifiStrength = 0;
++    bool bluetoothAvailable = false;
++    bool bluetoothEnabled = false;
++    int batteryPercent = -1;
++    bool batteryCharging = false;
++
++    bool operator==(const AndroidDeviceStatus &) const = default;
++
++    std::string wifiIcon() const
++    {
++        const int level = (wifiStrength + 12) / 25 * 25;
++        return "network-wireless-connected-" + (level == 0 ? "00" : std::to_string(level));
++    }
++
++    static AndroidDeviceStatus read()
++    {
++        AndroidDeviceStatus status;
++        const char *path = std::getenv("CUTEFISH_ANDROID_STATUS");
++        if (!path || !*path)
++            return status;
++        std::ifstream input(path);
++        if (!input)
++            return status;
++        int version = 0;
++        std::string line;
++        while (std::getline(input, line)) {
++            const size_t equals = line.find('=');
++            if (equals == std::string::npos)
++                continue;
++            const std::string_view key(line.data(), equals);
++            const std::string_view value(line.data() + equals + 1, line.size() - equals - 1);
++            int number = 0;
++            const auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), number);
++            if (error != std::errc() || end != value.data() + value.size())
++                continue;
++            if (key == "version") version = number;
++            else if (key == "wifi_available") status.wifiAvailable = number == 1;
++            else if (key == "wifi_enabled") status.wifiEnabled = number == 1;
++            else if (key == "wifi_connected") status.wifiConnected = number == 1;
++            else if (key == "wifi_strength") status.wifiStrength = std::clamp(number, 0, 100);
++            else if (key == "bluetooth_available") status.bluetoothAvailable = number == 1;
++            else if (key == "bluetooth_enabled") status.bluetoothEnabled = number == 1;
++            else if (key == "battery_percent") status.batteryPercent = std::clamp(number, -1, 100);
++            else if (key == "battery_charging") status.batteryCharging = number == 1;
++        }
++        status.valid = version == 1 && input.eof();
++        return status;
++    }
++};
++
++} // namespace cutefish::shell
++
++#endif // CUTEFISH_SHELL_COMMON_ANDROID_DEVICE_STATUS_H_

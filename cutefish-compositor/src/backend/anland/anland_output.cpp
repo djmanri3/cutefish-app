@@ -14,6 +14,7 @@
 #include <sys/epoll.h>
 #include <sys/stat.h>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <utility>
 
@@ -60,8 +61,8 @@ bool AnlandOutput::start()
     if (!resize()) return false;
     auto enabled = std::getenv("ANLAND_AUDIO");
     if (enabled && std::string_view(enabled) == "1") {
-        if (anland_audio_start() != 0) return false;
-        audio = true;
+        audio = anland_audio_start() == 0;
+        if (!audio) std::fputs("Anland: PipeWire unavailable, continuing without audio\n", stderr);
     }
     retry.start();
     return true;

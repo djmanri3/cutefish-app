@@ -11,3 +11,4 @@ local.properties
 *.keystore
 .tools/
 __pycache__/
+AGENT.md

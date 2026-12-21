@@ -2,6 +2,10 @@
 #include <atomic>
 #include <thread>
 
+// Number of live AudioBridge consumers currently attached (0 or 1 in practice).
+// Reported to Kotlin via Java_org_cutefish_android_SessionService_audioChannels.
+extern std::atomic<int> g_audio_channels;
+
 class AudioBridge {
 public:
     ~AudioBridge();

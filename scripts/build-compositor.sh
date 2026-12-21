@@ -8,12 +8,13 @@ if [[ ! -d "$repo" ]]; then
 fi
 mkdir -p build
 src=build/fork
-key=$(sha256sum patches/cutefish-anland.patch | cut -d' ' -f1)
+key=$(sha256sum patches/cutefish-anland.patch patches/cutefish-android-status.patch | sha256sum | cut -d' ' -f1)
 if [[ ! -f "$src/.cutefish-$revision-$key" ]]; then
     stage=$(mktemp -d build/fork.XXXXXXXX)
     trap 'rm -rf "$stage"' EXIT
     git -C "$repo" archive "$revision" | tar -xf - -C "$stage"
     patch --batch -d "$stage" -p1 < patches/cutefish-anland.patch
+    patch --batch -d "$stage" -p1 < patches/cutefish-android-status.patch
     touch "$stage/.cutefish-$revision-$key"
     if [[ -d "$src" ]]; then
         mv "$src" "$stage.previous"

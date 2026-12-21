@@ -2,12 +2,15 @@
 #include "common/protocol.h"
 #include <aaudio/AAudio.h>
 #include <android/log.h>
+#include <jni.h>
 #include <sys/socket.h>
 #include <poll.h>
 #include <unistd.h>
 #include <chrono>
 #include <cstring>
 #include <cerrno>
+
+std::atomic<int> g_audio_channels{0};
 
 namespace {
 using namespace std::chrono;
@@ -24,7 +27,11 @@ struct Stream {
         AAudioStreamBuilder_setDirection(builder, input ? AAUDIO_DIRECTION_INPUT : AAUDIO_DIRECTION_OUTPUT);
         AAudioStreamBuilder_setFormat(builder, AAUDIO_FORMAT_PCM_I16);
         AAudioStreamBuilder_setChannelCount(builder, input ? 1 : 2);
-        AAudioStreamBuilder_setPerformanceMode(builder, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
+        // The bridge writes PCM in blocking batches. A regular shared stream uses
+        // Android's mixer and avoids device-specific MMAP playback failures.
+        AAudioStreamBuilder_setSharingMode(builder, AAUDIO_SHARING_MODE_SHARED);
+        AAudioStreamBuilder_setPerformanceMode(builder, input ? AAUDIO_PERFORMANCE_MODE_LOW_LATENCY
+                                                       : AAUDIO_PERFORMANCE_MODE_NONE);
         auto result = AAudioStreamBuilder_openStream(builder, &p);
         AAudioStreamBuilder_delete(builder);
         if (result != AAUDIO_OK) return false;
@@ -48,10 +55,11 @@ struct Stream {
 };
 }
 
-void AudioBridge::attach(int fd) {
-    if (fd < 0) return;
-    if (worker.joinable()) { close(fd); return; }
-    worker = std::thread(&AudioBridge::run, this, fd);
+void AudioBridge::attach(int ownedFd) {
+    if (ownedFd < 0) return;
+    if (worker.joinable()) { close(ownedFd); return; }
+    g_audio_channels++;
+    worker = std::thread(&AudioBridge::run, this, ownedFd);
 }
 
 AudioBridge::~AudioBridge() {
@@ -66,6 +74,9 @@ void AudioBridge::configure(bool focus, bool mic, int route) {
 void AudioBridge::run(int fd) {
     Stream out, in;
     unsigned previous = 0;
+#ifndef NDEBUG
+    bool reportedSignal = false;
+#endif
     steady_clock::time_point retry{};
     struct { audio_msg header; int16_t pcm[960]; } capture{};
     alignas(4) unsigned char packet[65536];
@@ -109,10 +120,58 @@ void AudioBridge::run(int fd) {
                     (h.size-offset)/4, 10000000);
                 if (frames < 0) out.close();
                 if (frames <= 0) break;
+#ifndef NDEBUG
+                if (!reportedSignal) {
+                    auto *pcm = reinterpret_cast<const int16_t *>(packet + sizeof(h) + offset);
+                    for (int i = 0; i < frames * 2; ++i) {
+                        if (pcm[i] == 0) continue;
+                        __android_log_print(ANDROID_LOG_INFO, "Cutefish", "AAudio accepted non-silent desktop PCM");
+                        reportedSignal = true;
+                        break;
+                    }
+                }
+#endif
                 offset += frames*4;
             }
         }
         if (out.p) played = AAudioStream_getFramesRead(out.p);
     }
+    g_audio_channels--;
     close(fd);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_org_cutefish_android_SessionService_audioChannels(JNIEnv *, jclass) {
+    return g_audio_channels.load();
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_cutefish_android_SessionService_audioProbe(JNIEnv *, jclass) {
+    // Silent AAudio capability probe. Does not touch the anland daemon, does not
+    // request audio focus and is inaudible: it opens the same shared output
+    // stream, waits for the STARTED state (polling, no fixed sleep), writes
+    // one silent burst so the device actually consumes audio, then closes.
+    AAudioStreamBuilder *builder = nullptr;
+    if (AAudio_createStreamBuilder(&builder) != AAUDIO_OK) return JNI_FALSE;
+    AAudioStreamBuilder_setDirection(builder, AAUDIO_DIRECTION_OUTPUT);
+    AAudioStreamBuilder_setFormat(builder, AAUDIO_FORMAT_PCM_I16);
+    AAudioStreamBuilder_setChannelCount(builder, 2);
+    AAudioStreamBuilder_setSharingMode(builder, AAUDIO_SHARING_MODE_SHARED);
+    AAudioStreamBuilder_setPerformanceMode(builder, AAUDIO_PERFORMANCE_MODE_NONE);
+    AAudioStream *stream = nullptr;
+    auto openResult = AAudioStreamBuilder_openStream(builder, &stream);
+    AAudioStreamBuilder_delete(builder);
+    if (openResult != AAUDIO_OK || !stream) {
+        __android_log_print(ANDROID_LOG_WARN, "Cutefish", "audio probe: open failed (%d)", (int)openResult);
+        return JNI_FALSE;
+    }
+    bool ok = false;
+    if (AAudioStream_requestStart(stream) == AAUDIO_OK) {
+        // A blocking output stream can remain STARTING until its first write.
+        int16_t silence[960 * 2] = {};
+        ok = AAudioStream_write(stream, silence, 960, 2000000000LL) > 0;
+    }
+    AAudioStream_close(stream);
+    __android_log_print(ANDROID_LOG_INFO, "Cutefish", "audio probe: %s", ok ? "OK" : "FAILED");
+    return ok ? JNI_TRUE : JNI_FALSE;
 }
