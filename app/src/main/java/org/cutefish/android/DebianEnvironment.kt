@@ -8,6 +8,7 @@ import android.system.Os
 import android.util.Log
 import java.io.File
 import java.nio.file.Files
+import java.util.concurrent.TimeUnit
 
 class DebianEnvironment(private val context: Context) {
     val root = File(context.filesDir, "debian")
@@ -49,7 +50,7 @@ class DebianEnvironment(private val context: Context) {
         }
     }
 
-    fun prepare() {
+    fun prepare(environment: Map<String, String>) {
         val native = context.applicationInfo.nativeLibraryDir
         check(File(native, "libcutefish_proot.so").canExecute()) { "Falta el ejecutable de PRoot" }
         if (!root.isDirectory) install()
@@ -74,7 +75,53 @@ class DebianEnvironment(private val context: Context) {
         context.assets.open("debian-shell.sh").use { asset ->
             launcher.outputStream().use { asset.copyTo(it) }
         }
+        migrateUser(environment)
         applications.start()
+    }
+
+    private fun migrateUser(environment: Map<String, String>) {
+        val passwd = File(root, "etc/passwd")
+        val sudo = File(root, "usr/bin/sudo")
+        val sudoers = File(root, "etc/sudoers.d/cutefish")
+        val wrapper = File(root, "usr/local/bin/sudo")
+        if (wrapper.isFile && wrapper.readText().contains("PRoot fakes Linux identities"))
+            wrapper.delete()
+        if (passwd.readLines().any { it.startsWith("cutefish:") } &&
+            sudo.canExecute() && sudoers.isFile) return
+
+        val packageFile = File(root, "tmp/cutefish-sudo.deb")
+        context.assets.open("sudo.deb").use { asset ->
+            packageFile.outputStream().use { asset.copyTo(it) }
+        }
+        val script = """
+            set -eu
+            if [ ! -x /usr/bin/sudo ]; then dpkg -i /tmp/cutefish-sudo.deb; fi
+            if ! id -u cutefish >/dev/null 2>&1; then
+                useradd --create-home --uid 1000 --shell /bin/bash cutefish
+            fi
+            usermod --append --groups sudo cutefish
+            printf 'cutefish ALL=(ALL:ALL) NOPASSWD:ALL\n' > /etc/sudoers.d/cutefish
+            if [ -f /etc/sudoers.d/README ]; then chmod 0440 /etc/sudoers.d/README; fi
+            chmod 0440 /etc/sudoers.d/cutefish
+            visudo --check
+        """.trimIndent()
+        val output = File(context.cacheDir, "debian-user-migration.log")
+        try {
+            val process = ProcessBuilder("/system/bin/sh", launcher.path,
+                "--root", "/bin/sh", "-ec", script)
+                .redirectErrorStream(true).redirectOutput(output)
+            process.environment().apply { clear(); putAll(environment) }
+            val child = process.start()
+            if (!child.waitFor(120, TimeUnit.SECONDS)) {
+                child.destroyForcibly()
+                throw IllegalStateException("La migración del usuario cutefish agotó el tiempo")
+            }
+            check(child.exitValue() == 0) {
+                "No se pudo crear el usuario cutefish: ${output.readText().takeLast(800)}"
+            }
+        } finally {
+            packageFile.delete()
+        }
     }
 
     fun stop() = applications.stop()

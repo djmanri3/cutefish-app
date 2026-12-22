@@ -74,3 +74,13 @@ PY
     mv "$out/debian.tar.gz" "$assets/debian.tgz"
     echo "$image" > "$out/image"
 fi
+
+# Keep sudo available offline when upgrading an existing Debian installation.
+if ! compgen -G "$out/debs/sudo_*_arm64.deb" >/dev/null; then
+    docker run --rm --platform linux/arm64 -v "$PWD/$out/debs:/out" \
+        --entrypoint /bin/sh debian:trixie-slim -c \
+        'set -e; apt-get update -qq; cd /out; apt-get download sudo >/dev/null'
+fi
+downloaded=("$out"/debs/sudo_*_arm64.deb)
+[[ -f ${downloaded[0]} ]]
+cp "${downloaded[0]}" "$assets/sudo.deb"

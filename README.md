@@ -176,7 +176,12 @@ para incluir FeatherPad en todas las instalaciones nuevas:
 ```dockerfile
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        chromium openssh-client openssh-server featherpad \
+        chromium openssh-client openssh-server sudo featherpad \
+    && useradd --create-home --uid 1000 --shell /bin/bash cutefish \
+    && usermod --append --groups sudo cutefish \
+    && printf 'cutefish ALL=(ALL:ALL) NOPASSWD:ALL\n' > /etc/sudoers.d/cutefish \
+    && chmod 0440 /etc/sudoers.d/cutefish \
+    && visudo --check \
     && rm -f /etc/ssh/ssh_host_* \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
@@ -200,12 +205,16 @@ Para agregar paquetes a esa instalación, abre **Terminal** en Cutefish y usa
 APT dentro de Debian:
 
 ```bash
-apt update
-apt install featherpad
+sudo apt update
+sudo apt install featherpad
 ```
 
-El terminal abre una shell Debian como `root`. Los paquetes instalados así se
-conservan al actualizar el APK. Las apps con archivo `.desktop` visible pueden
+La terminal abre una shell Debian como usuario `cutefish` (UID 1000). Tiene
+`sudo` sin contraseña para administrar paquetes; la actualización del APK crea
+el usuario también en instalaciones anteriores sin borrar sus datos. Los
+paquetes instalados así se conservan al actualizar el APK. `sudo` usa la
+identidad raíz simulada de PRoot dentro de Debian; no concede root en Android.
+Las apps con archivo `.desktop` visible pueden
 aparecer en el menú; las que solo funcionan con X11 necesitan alternativas
 Wayland porque el compositor se inicia sin Xwayland.
 

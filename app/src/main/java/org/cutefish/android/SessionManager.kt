@@ -223,7 +223,7 @@ class SessionManager(
         writable(File(env.getValue("TMPDIR")), "TMPDIR")
         if (problems.isNotEmpty()) return StepOutcome.Retry(problems.joinToString("; "))
         return try {
-            desktop.debian.prepare()
+            desktop.debian.prepare(env)
             StepOutcome.Ok("Debian y APT listos en el terminal")
         } catch (e: Exception) {
             Log.e(TAG, "No se pudo preparar Debian", e)
