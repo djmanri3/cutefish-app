@@ -1,5 +1,8 @@
 name: Android and Anland
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]
+  pull_request:
 permissions:
   contents: read
 jobs:
@@ -13,8 +16,13 @@ jobs:
       - run: ctest --test-dir build/backend --output-on-failure
   apk:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -28,8 +36,35 @@ jobs:
             build-tools;36.0.0
             ndk;27.2.12479018
             cmake;3.22.1
+      - name: Install host build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld cmake ninja-build pkg-config binutils dpkg-dev \
+            libwayland-bin wayland-protocols xkb-data fonts-inter python3 curl
+      - name: Build ARM64 desktop image
+        run: docker build --platform linux/arm64 -f rootfs/cutefish-builder.Dockerfile -t cutefish-fork-builder:arm64-validation rootfs
+      - name: Build compositor and stage Debian desktop
+        run: |
+          scripts/build-arm64.sh
+          python3 scripts/stage-desktop.py
       - run: ./gradlew assembleDebug
+      - name: Verify packaged desktop
+        run: |
+          test -s build/desktop/assets/debian.tgz
+          test -s build/desktop/assets/desktop.zip
+          test -s app/build/outputs/apk/debug/app-debug.apk
       - uses: actions/upload-artifact@v4
         with:
           name: cutefish-arm64-debug
           path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+      - name: Publish development release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: dev-${{ github.run_number }}
+          name: Cutefish Android dev ${{ github.run_number }}
+          prerelease: true
+          generate_release_notes: true
+          files: app/build/outputs/apk/debug/app-debug.apk
+          fail_on_unmatched_files: true

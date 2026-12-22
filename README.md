@@ -51,11 +51,10 @@ fuentes de referencia y también está excluido.
   `sdk.dir` en `local.properties`.
 - Paquete `fonts-inter` instalado en el anfitrión: `stage-fonts.py` toma las
   fuentes y su licencia de `/usr/share`.
-- Para generar el sysroot ARM64 desde cero, una imagen Docker local
+- Para generar el sysroot ARM64 desde cero, la imagen Docker
   `cutefish-fork-builder:arm64-validation` con las dependencias de Cutefish.
-  Se puede elegir otra con `CUTEFISH_ARM_IMAGE`. El repositorio **no incluye**
-  la receta de esa imagen; en un entorno ya preparado se pueden reutilizar
-  `build/arm-sysroot` y `build/arm-desktop`.
+  Su receta está en `rootfs/cutefish-builder.Dockerfile`; se puede elegir otra
+  con `CUTEFISH_ARM_IMAGE`.
 - Emulación ARM64 de Docker mediante `binfmt_misc`/QEMU para los pasos que
   ejecutan herramientas dentro de contenedores ARM64.
 
@@ -132,6 +131,8 @@ extrae de `djmanri3/cutefish-compositor` en la revisión fijada por
 Desde la raíz del repositorio, con los requisitos anteriores disponibles:
 
 ```bash
+docker build --platform linux/arm64 -f rootfs/cutefish-builder.Dockerfile \
+  -t cutefish-fork-builder:arm64-validation rootfs
 scripts/build-arm64.sh
 python3 scripts/stage-desktop.py
 ./gradlew :app:assembleDebug
@@ -147,18 +148,25 @@ preparado, basta con ejecutar `./gradlew :app:assembleDebug`. Si modificas el
 compositor o sus parches, repite los tres pasos. La compilación de Gradle por
 sí sola no reconstruye el compositor ni la rootfs.
 
-En esta máquina el JDK 21 usado para compilar está extraído en
-`.tools/usr/lib/jvm/java-21-openjdk-amd64`; si el JDK del sistema es solo un
-JRE, selecciona uno completo antes de ejecutar Gradle:
+Si el Java del sistema es solo un JRE, instala `openjdk-21-jdk` y selecciona
+el JDK completo antes de ejecutar Gradle:
 
 ```bash
-export JAVA_HOME="$PWD/.tools/usr/lib/jvm/java-21-openjdk-amd64"
+export JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64
 "$JAVA_HOME/bin/javac" -version
 ./gradlew :app:assembleDebug
 ```
 
 La tarea anterior genera un **APK de depuración**. No hay un proceso de firma
-y publicación de una versión de producción documentado aquí.
+de una versión de producción documentado aquí.
+
+En GitHub Actions, cada push a `main` ejecuta también la preparación ARM64,
+compila el APK y crea una [prerelease de desarrollo](https://github.com/djmanri3/cutefish-app/releases)
+con `app-debug.apk` adjunto. Cada ejecución recibe una etiqueta `dev-N` nueva.
+Las pull requests compilan y guardan el APK como artefacto, sin publicarlo en
+Releases. Los APK de depuración de ejecuciones distintas usan claves de firma
+distintas; para instalar uno sobre otro puede ser necesario desinstalar la app
+anterior, lo que elimina sus datos.
 
 ## Añadir paquetes Debian por defecto
 
@@ -236,9 +244,8 @@ la intensidad y el estado reales.
   conservando datos todavía no están implementados.
 - La integración completa del portapapeles y el soporte de más dispositivos
   siguen en desarrollo.
-- El flujo completo de generación del payload ARM64 depende hoy de la imagen
-  Docker local indicada arriba. El workflow de `.github/workflows/build.yml`
-  no sustituye esa preparación completa.
+- La compilación ARM64 en GitHub Actions usa QEMU y descarga paquetes de
+  Debian, Cutefish y Termux. Su duración depende de esos servicios externos.
 
 ## Créditos
 

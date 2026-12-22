@@ -8,10 +8,9 @@ if [[ ! -f "$sysroot/.ready" ]]; then
     mkdir -p "$sysroot"
     container=$(docker create --platform linux/arm64 --network none --entrypoint /bin/true "$image")
     trap 'docker rm "$container" >/dev/null' EXIT
-    for part in usr/include usr/lib/aarch64-linux-gnu usr/lib/gcc usr/lib/linux usr/share/pkgconfig usr/share/wayland-protocols usr/share/wayland; do
-        mkdir -p "$sysroot/$part"
-        docker cp "$container:/$part/." "$sysroot/$part/"
-    done
+    docker export "$container" | tar -xf - -C "$sysroot" \
+        usr/include usr/lib/aarch64-linux-gnu usr/lib/gcc usr/lib/linux \
+        usr/share/pkgconfig usr/share/wayland-protocols usr/share/wayland
     ln -sfn usr/lib "$sysroot/lib"
     touch "$sysroot/.ready"
 fi

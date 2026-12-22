@@ -1,29 +1,15 @@
 #!/usr/bin/env bash
-# Stage the upstream appearance service for ARM64.
+# Stage the appearance service from the same ARM64 image as the desktop.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-binary=build/debian/core-package/usr/bin/cutefish-services
-version='1.0~git20261220144025.49346bf-1+ci20261220211427'
-package="build/debian/debs/cutefish-core_${version}_arm64.deb"
-hash=a9a8e810faafb2f09a7af010e1d233091cb37cc3015da282a264be452eaf286a
-if [[ ! -x $binary ]]; then
-    mkdir -p build/debian/debs
-    if ! echo "$hash  $package" | sha256sum --status -c; then
-      docker run --rm --platform linux/arm64 \
-        -v "$PWD/build/debian/debs:/out" \
-        -v "$PWD/.refs/cutefish-compositor-fork/docker/cutefish.asc:/etc/apt/keyrings/cutefish.asc:ro" \
-        --entrypoint /bin/sh debian:trixie-slim -c '
-          set -e
-          echo "deb [signed-by=/etc/apt/keyrings/cutefish.asc] https://download.cutefish.org/debian trixie-nightly main" > /etc/apt/sources.list.d/cutefish.list
-          apt-get -o Acquire::https::Verify-Peer=false -o Acquire::https::Verify-Host=false update -qq
-          cd /out
-          apt-get -o Acquire::https::Verify-Peer=false -o Acquire::https::Verify-Host=false download cutefish-core=1.0~git20261220144025.49346bf-1+ci20261220211427 >/dev/null
-        '
-    fi
-    echo "$hash  $package" | sha256sum --status -c
-    dpkg-deb -x "$package" build/debian/core-package
-fi
-readelf -h "$binary" | grep -q AArch64
+image=${CUTEFISH_ARM_IMAGE:-cutefish-fork-builder:arm64-validation}
+container=$(docker create --platform linux/arm64 --network none --entrypoint /bin/true "$image")
+trap 'docker rm "$container" >/dev/null' EXIT
+out=build/debian/core-package/usr
+mkdir -p "$out/bin" "$out/share/doc/cutefish-core" "$out/share/cutefish-services"
+docker cp "$container:/usr/bin/cutefish-services" "$out/bin/"
+docker cp "$container:/usr/share/cutefish-services/." "$out/share/cutefish-services/"
+docker cp -L "$container:/usr/share/doc/cutefish-core/copyright" "$out/share/doc/cutefish-core/copyright"
+readelf -h "$out/bin/cutefish-services" | grep -q AArch64
 mkdir -p build/arm-desktop/licenses
-cp build/debian/core-package/usr/share/doc/cutefish-core/copyright \
-   build/arm-desktop/licenses/cutefish-core.txt
+cp "$out/share/doc/cutefish-core/copyright" build/arm-desktop/licenses/cutefish-core.txt
