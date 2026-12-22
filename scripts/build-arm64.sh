@@ -14,6 +14,21 @@ if [[ ! -f "$sysroot/.ready" ]]; then
     ln -sfn usr/lib "$sysroot/lib"
     touch "$sysroot/.ready"
 fi
+# The upstream Cutefish audio target exports host-absolute PipeWire include
+# paths. Point them into this sysroot for cross-compilation on a clean runner.
+python3 - "$sysroot" <<'PY'
+from pathlib import Path
+import sys
+
+target = Path(sys.argv[1]) / 'usr/lib/aarch64-linux-gnu/cmake/CutefishClients/CutefishClientaudioTargets.cmake'
+source = target.read_text()
+old = '/usr/include/pipewire-0.3;/usr/include/spa-0.2;/usr/include/spa-0.2'
+new = '${_IMPORT_PREFIX}/include/pipewire-0.3;${_IMPORT_PREFIX}/include/spa-0.2;${_IMPORT_PREFIX}/include/spa-0.2'
+if old in source:
+    target.write_text(source.replace(old, new))
+elif new not in source:
+    raise SystemExit(f'Unexpected Cutefish audio target layout: {target}')
+PY
 ln -sfn aarch64-linux-gnu/ld-linux-aarch64.so.1 "$sysroot/usr/lib/ld-linux-aarch64.so.1"
 mkdir -p "$sysroot/usr/bin"
 ln -sfn "$(command -v wayland-scanner)" "$sysroot/usr/bin/wayland-scanner"
